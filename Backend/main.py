@@ -310,10 +310,7 @@ def home():
             "success",
 
         "provider":
-            "Open-Meteo",
-
-        "status":
-            "Live weather service ready"
+            "Open-Meteo"
     }
 
 
@@ -348,47 +345,4 @@ def weather(
         )
 
 
-# =========================================================
-# 15. SERVER INFORMATION
-# =========================================================
-
-print(
-    "API KEY LOADED:",
-    bool(API_KEY)
-)
-
-print(
-    "API KEY LENGTH:",
-    len(API_KEY)
-    if API_KEY
-    else 0
-)
-
-print(
-    "MODEL DIRECTORY:",
-    MODEL_DIR
-)
-
-print(
-    "RAIN MODEL:",
-    RAIN_MODEL_PATH
-)
-
-print(
-    "TEMP MODEL:",
-    TEMP_MODEL_PATH
-)
-
-print(
-    "HUMIDITY MODEL:",
-    HUMIDITY_MODEL_PATH
-)
-
-print(
-    "ENCODERS:",
-    ENCODERS_PATH
-)
-
-print(
-    "\nWeather AI API is ready."
-)
+print("\nLive Weather API v2.0.0 is ready.")
