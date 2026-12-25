@@ -437,350 +437,104 @@ def get_compass_direction(
 # =========================================================
 
 def analyze_weather(city):
+    """Return live current conditions and forecast data from OpenWeather."""
 
-    # -----------------------------------------------------
-    # Current weather from OpenWeather
-    # -----------------------------------------------------
+    current_data = get_current_data(city)
 
-    current_data = get_current_data(
-        city
-    )
-
-
-    # -----------------------------------------------------
-    # Wind direction
-    # -----------------------------------------------------
-
-    wind_deg = (
-        current_data[
-            "wind_gust_dir"
-        ] % 360
-    )
-
-    compass_direction = (
-        get_compass_direction(
-            wind_deg
+    # OpenWeather's 5-day forecast provides real forecast slots (usually 3-hourly).
+    # Do not use the old ML extrapolation here: those models were trained on
+    # Australian historical observations and cannot provide a reliable local
+    # forecast for an arbitrary Indian city.
+    try:
+        response = requests.get(
+            f"{BASE_URL}forecast",
+            params={"q": city, "appid": API_KEY, "units": "metric"},
+            timeout=10
         )
-    )
+        forecast_data = response.json()
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=504, detail="Forecast service timed out. Please try again.")
+    except requests.exceptions.RequestException:
+        raise HTTPException(status_code=503, detail="Unable to connect to the forecast service.")
+    except ValueError:
+        raise HTTPException(status_code=503, detail="Forecast service returned invalid data.")
 
+    if response.status_code != 200:
+        if response.status_code == 401:
+            raise HTTPException(status_code=502, detail="Weather service authentication failed.")
+        if response.status_code == 404:
+            raise HTTPException(status_code=404, detail=f"Forecast for '{city}' was not found.")
+        if response.status_code == 429:
+            raise HTTPException(status_code=429, detail="Weather service request limit reached.")
+        raise HTTPException(status_code=503, detail="Forecast service is currently unavailable.")
 
-    # -----------------------------------------------------
-    # Encode wind direction
-    # -----------------------------------------------------
-    #
-    # IMPORTANT:
-    # Do NOT fit LabelEncoder again.
-    #
-    # We use the same encoder that was
-    # saved during model training.
-    # -----------------------------------------------------
+    forecast_slots = forecast_data.get("list", [])
+    if not forecast_slots:
+        raise HTTPException(status_code=502, detail="No forecast data was returned for this city.")
 
-    if (
-        compass_direction
-        in wind_encoder.classes_
-    ):
-
-        wind_encoded = (
-            wind_encoder.transform(
-                [compass_direction]
-            )[0]
-        )
-
-    else:
-
-        # Unknown wind direction
-        # fallback to first known class
-
-        wind_encoded = 0
-
-
-    # -----------------------------------------------------
-    # Prepare Rain Model Input
-    # -----------------------------------------------------
-
-    current_features = {
-
-        "MinTemp":
-            current_data[
-                "temp_min"
-            ],
-
-        "MaxTemp":
-            current_data[
-                "temp_max"
-            ],
-
-        "WindGustDir":
-            wind_encoded,
-
-        "WindGustSpeed":
-            current_data[
-                "Wind_Gust_Speed"
-            ],
-
-        "Humidity":
-            current_data[
-                "humidity"
-            ],
-
-        "Pressure":
-            current_data[
-                "pressure"
-            ],
-
-        "Temp":
-            current_data[
-                "current_temp"
-            ]
-    }
-
-
-    current_df = pd.DataFrame(
-        [current_features],
-        columns=features
-    )
-
-
-    # =====================================================
-    # RAIN PREDICTION
-    # =====================================================
-
-    rain_prediction = (
-        rain_model.predict(
-            current_df
-        )[0]
-    )
-
-
-    # =====================================================
-    # RAIN PROBABILITY
-    # =====================================================
-
-    rain_probability = None
-
-    if hasattr(
-        rain_model,
-        "predict_proba"
-    ):
-
-        probabilities = (
-            rain_model.predict_proba(
-                current_df
-            )[0]
-        )
-
-        # Probability of Rain = class 1
-        if 1 in rain_model.classes_:
-
-            rain_class_index = list(
-                rain_model.classes_
-            ).index(1)
-
-            rain_probability = round(
-                float(
-                    probabilities[
-                        rain_class_index
-                    ]
-                ) * 100,
-                2
-            )
-
-        else:
-
-            rain_probability = round(
-                float(
-                    max(probabilities)
-                ) * 100,
-                2
-            )
-
-
-    # =====================================================
-    # TEMPERATURE PREDICTION
-    # =====================================================
-
-    future_temp = predict_future(
-
-        temp_model,
-
-        current_data[
-            "current_temp"
-        ]
-    )
-
-
-    # =====================================================
-    # HUMIDITY PREDICTION
-    # =====================================================
-
-    future_hum = predict_future(
-
-        humidity_model,
-
-        current_data[
-            "humidity"
-        ]
-    )
-
-
-    # =====================================================
-    # INDIA TIME
-    # =====================================================
-
-    timezone = pytz.timezone(
-        "Asia/Kolkata"
-    )
-
-    now = datetime.now(
-        timezone
-    )
-
-    next_hour = (
-        now.replace(
-            minute=0,
-            second=0,
-            microsecond=0
-        )
-        + timedelta(hours=1)
-    )
-
-
-    future_time = [
-
-        (
-            next_hour
-            + timedelta(hours=i)
-        ).strftime("%H:00")
-
-        for i in range(5)
+    timezone = pytz.timezone("Asia/Kolkata")
+    now = datetime.now(timezone)
+    today_slots = [
+        slot for slot in forecast_slots
+        if datetime.fromtimestamp(slot["dt"], timezone).date() == now.date()
     ]
 
+    # Current-day min/max come from today's forecast slots, not the current
+    # conditions endpoint's city-wide temp_min/temp_max (which often look equal).
+    today_temps = [
+        float(slot["main"]["temp"])
+        for slot in today_slots
+        if slot.get("main") and slot["main"].get("temp") is not None
+    ]
+    min_temperature = round(min(today_temps)) if today_temps else current_data["temp_min"]
+    max_temperature = round(max(today_temps)) if today_temps else current_data["temp_max"]
 
-    # =====================================================
-    # FUTURE TEMPERATURE
-    # =====================================================
-
+    next_slots = forecast_slots[:5]
     future_temperature = []
-
-    for time, temp in zip(
-        future_time,
-        future_temp
-    ):
-
-        future_temperature.append({
-
-            "time":
-                time,
-
-            "temperature":
-                round(
-                    float(temp),
-                    1
-                )
-        })
-
-
-    # =====================================================
-    # FUTURE HUMIDITY
-    # =====================================================
-
     future_humidity = []
-
-    for time, humidity in zip(
-        future_time,
-        future_hum
-    ):
-
+    for slot in next_slots:
+        local_time = datetime.fromtimestamp(slot["dt"], timezone)
+        temp = float(slot["main"]["temp"])
+        humidity = float(slot["main"]["humidity"])
+        description = slot.get("weather", [{}])[0].get("description", "")
+        future_temperature.append({
+            "time": local_time.strftime("%H:%M"),
+            "temperature": round(temp, 1),
+            "description": description
+        })
         future_humidity.append({
-
-            "time":
-                time,
-
-            "humidity":
-                round(
-                    float(humidity),
-                    1
-                )
+            "time": local_time.strftime("%H:%M"),
+            "humidity": round(humidity, 1)
         })
 
+    # POP is the forecast provider's probability of precipitation (0..1).
+    # Use the nearest upcoming forecast interval rather than the old ML
+    # classifier's probability, which was not calibrated for this location.
+    rain_probability = round(float(next_slots[0].get("pop", 0)) * 100, 1)
+    rain_prediction = "Yes" if rain_probability >= 50 else "No"
 
-    # =====================================================
-    # FINAL JSON RESPONSE
-    # =====================================================
+    wind_deg = int(current_data["wind_gust_dir"] or 0) % 360
+    compass_direction = get_compass_direction(wind_deg)
 
     return {
-
-        "city":
-            current_data[
-                "city"
-            ],
-
-        "country":
-            current_data[
-                "country"
-            ],
-
-        "temperature":
-            current_data[
-                "current_temp"
-            ],
-
-        "feels_like":
-            current_data[
-                "feel_like"
-            ],
-
-        "min_temperature":
-            current_data[
-                "temp_min"
-            ],
-
-        "max_temperature":
-            current_data[
-                "temp_max"
-            ],
-
-        "humidity":
-            current_data[
-                "humidity"
-            ],
-
-        "pressure":
-            current_data[
-                "pressure"
-            ],
-
-        "wind_speed":
-            current_data[
-                "Wind_Gust_Speed"
-            ],
-
-        "wind_direction":
-            compass_direction,
-
-        "wind_degree":
-            wind_deg,
-
-        "description":
-            current_data[
-                "description"
-            ],
-
-        "rain_prediction":
-            (
-                "Yes"
-                if rain_prediction == 1
-                else "No"
-            ),
-
-        "rain_probability":
-            rain_probability,
-
-        "future_temperature":
-            future_temperature,
-
-        "future_humidity":
-            future_humidity
+        "city": current_data["city"],
+        "country": current_data["country"],
+        "temperature": current_data["current_temp"],
+        "feels_like": current_data["feel_like"],
+        "min_temperature": min_temperature,
+        "max_temperature": max_temperature,
+        "humidity": current_data["humidity"],
+        "pressure": current_data["pressure"],
+        "wind_speed": current_data["Wind_Gust_Speed"],
+        "wind_direction": compass_direction,
+        "wind_degree": wind_deg,
+        "description": current_data["description"],
+        "rain_prediction": rain_prediction,
+        "rain_probability": rain_probability,
+        "future_temperature": future_temperature,
+        "future_humidity": future_humidity,
+        "updated_at": now.isoformat(),
+        "data_source": "OpenWeather live conditions and forecast"
     }
 
 
