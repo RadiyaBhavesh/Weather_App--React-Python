@@ -64,6 +64,9 @@ export default function App() {
   // Use safe defaults when optional API values are missing.
   const temperature = weather?.temperature ?? weather?.current_temp ?? 0;
   const rainChance = Math.min(100, Math.max(0, Number(weather?.rain_probability ?? 0)));
+  const sourceComparison = weather?.source_comparison;
+  const imd = sourceComparison?.imd;
+  const openMeteo = sourceComparison?.open_meteo;
 
   return (
     <div className="weather-app">
@@ -142,6 +145,54 @@ export default function App() {
                 <span>Min {Math.round(weather.min_temperature ?? weather.temp_min ?? 0)}°</span>
                 <span>Max {Math.round(weather.max_temperature ?? weather.temp_max ?? 0)}°</span>
               </div>
+            </section>
+
+            {/* Compare independent live weather sources without forcing one source's value. */}
+            <section className="section-card source-comparison">
+              <div className="section-title">
+                <div>
+                  <h2>Weather Source Comparison</h2>
+                  <p>Independent observations • values are not averaged</p>
+                </div>
+              </div>
+              <div className="source-grid">
+                <article className="source-item">
+                  <div className="source-heading">
+                    <strong>Open-Meteo</strong>
+                    <span className="source-status available">Live model</span>
+                  </div>
+                  {openMeteo?.available ? (
+                    <>
+                      <div className="source-temperature">{openMeteo.temperature}°C</div>
+                      <p>Feels like {openMeteo.feels_like}°C</p>
+                      <small>{openMeteo.condition || "Current conditions"}</small>
+                      <small>Updated: {openMeteo.updated_at || "Time unavailable"}</small>
+                    </>
+                  ) : <p>Data unavailable</p>}
+                </article>
+                <article className="source-item">
+                  <div className="source-heading">
+                    <strong>IMD (AWS/ARG)</strong>
+                    <span className={imd?.available ? "source-status available" : "source-status unavailable"}>
+                      {imd?.available ? "Observation" : "Unavailable"}
+                    </span>
+                  </div>
+                  {imd?.available ? (
+                    <>
+                      <div className="source-temperature">{imd.temperature}°C</div>
+                      <p>{imd.station || "IMD station"}{imd.distance_km != null ? ` • ${imd.distance_km} km away` : ""}</p>
+                      {imd.feels_like != null && <small>Feels like {imd.feels_like}°C</small>}
+                      {imd.humidity != null && <small>Humidity: {imd.humidity}%</small>}
+                      <small>Observed: {imd.observed_date || ""} {imd.observed_time || ""}</small>
+                    </>
+                  ) : (
+                    <p className="source-reason">{imd?.reason || "IMD observation is not available for this location."}</p>
+                  )}
+                </article>
+              </div>
+              <p className="source-note">
+                IMD station observations and Open-Meteo model estimates can differ. The app shows each source separately; it does not invent or average readings.
+              </p>
             </section>
 
             {/* Small cards for humidity, wind, pressure, and direction */}
