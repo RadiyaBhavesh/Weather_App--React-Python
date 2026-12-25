@@ -29,6 +29,7 @@ MODEL_DIR = os.path.join(BASE_DIR, "Model")
 # No OpenWeather API key is required.
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+IMD_AWS_URL = "https://api.imd.gov.in/api/v1/aws_data"
 
 
 # =========================================================
@@ -152,6 +153,98 @@ def weather_description(code):
         return "Weather conditions unavailable"
 
 
+def _safe_float(value):
+    try:
+        return round(float(value), 1) if value not in (None, "", "-") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def get_imd_nearest_observation(latitude, longitude):
+    """Find the nearest usable IMD AWS/ARG observation in Uttarakhand."""
+    try:
+        response = requests.get(
+            IMD_AWS_URL,
+            params={"sid": 31},
+            headers={"Accept": "application/json", "User-Agent": "WeatherApp/2.1"},
+            timeout=12
+        )
+        if response.status_code in (401, 403):
+            return {
+                "available": False,
+                "source": "IMD AWS/ARG",
+                "reason": "IMD API access denied. The server IP may need IMD whitelisting."
+            }
+        response.raise_for_status()
+        payload = response.json()
+    except requests.exceptions.Timeout:
+        return {"available": False, "source": "IMD AWS/ARG", "reason": "IMD request timed out."}
+    except requests.exceptions.RequestException:
+        return {"available": False, "source": "IMD AWS/ARG", "reason": "IMD service is temporarily unavailable."}
+    except ValueError:
+        return {"available": False, "source": "IMD AWS/ARG", "reason": "IMD returned an invalid response."}
+
+    if isinstance(payload, dict):
+        rows = payload.get("data", payload.get("Data", []))
+    else:
+        rows = payload
+    if not isinstance(rows, list):
+        return {"available": False, "source": "IMD AWS/ARG", "reason": "No station observations were returned."}
+
+    from math import radians, sin, cos, asin, sqrt
+
+    def distance_km(lat1, lon1, lat2, lon2):
+        dlat = radians(lat2 - lat1)
+        dlon = radians(lon2 - lon1)
+        a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+        return 6371 * 2 * asin(sqrt(a))
+
+    candidates = []
+    for row in rows:
+        try:
+            station_lat = float(row.get("Latitude", row.get("LATITUDE")))
+            station_lon = float(row.get("Longitude", row.get("LONGITUDE")))
+            temp_value = row.get("CURR_TEMP", row.get("Temperature"))
+            if temp_value in (None, "", "-"):
+                continue
+            temp = float(temp_value)
+            dist = distance_km(latitude, longitude, station_lat, station_lon)
+            candidates.append((dist, row, temp))
+        except (TypeError, ValueError):
+            continue
+
+    if not candidates:
+        return {
+            "available": False,
+            "source": "IMD AWS/ARG",
+            "reason": "IMD returned no station with usable coordinates and temperature."
+        }
+
+    distance, station, temperature = min(candidates, key=lambda item: item[0])
+    if distance > 60:
+        return {
+            "available": False,
+            "source": "IMD AWS/ARG",
+            "reason": "Nearest IMD station is too far away for a local comparison.",
+            "nearest_station": station.get("STATION", station.get("Station", "Unknown")),
+            "distance_km": round(distance, 1)
+        }
+
+    return {
+        "available": True,
+        "source": "IMD AWS/ARG",
+        "station": station.get("STATION", station.get("Station", "IMD station")),
+        "district": station.get("DISTRICT", station.get("District")),
+        "temperature": round(temperature, 1),
+        "feels_like": _safe_float(station.get("Feel Like", station.get("FEELS_LIKE"))),
+        "humidity": _safe_float(station.get("RH", station.get("Humidity"))),
+        "wind_speed_kmph": _safe_float(station.get("WIND_SPEED", station.get("Wind Speed"))),
+        "observed_date": station.get("DATE", station.get("Date")),
+        "observed_time": station.get("TIME", station.get("Time")),
+        "distance_km": round(distance, 1)
+    }
+
+
 def get_weather_data(city):
     """Fetch current, hourly and daily weather for the resolved coordinates."""
     location = get_location(city)
@@ -247,6 +340,8 @@ def get_weather_data(city):
     if current_temp is None:
         raise HTTPException(status_code=502, detail="Current temperature is unavailable.")
 
+    imd_observation = get_imd_nearest_observation(location["latitude"], location["longitude"])
+
     return {
         "city": location["name"],
         "country": location["country"],
@@ -266,7 +361,17 @@ def get_weather_data(city):
         "future_humidity": future_humidity,
         "updated_at": current.get("time"),
         "data_source": "Open-Meteo live model data",
-        "elevation_m": location.get("elevation")
+        "elevation_m": location.get("elevation"),
+        "source_comparison": {
+            "open_meteo": {
+                "available": True,
+                "temperature": round(float(current_temp), 1),
+                "feels_like": round(float(feels_like if feels_like is not None else current_temp), 1),
+                "condition": current_description,
+                "updated_at": current.get("time")
+            },
+            "imd": imd_observation
+        }
     }
 
 
