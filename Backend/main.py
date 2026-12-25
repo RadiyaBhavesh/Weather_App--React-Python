@@ -23,120 +23,12 @@ MODEL_DIR = os.path.join(BASE_DIR, "Model")
 
 
 # =========================================================
-# 2. LOAD ENVIRONMENT VARIABLES
+# 2. WEATHER PROVIDER CONFIGURATION
 # =========================================================
-
-load_dotenv(ENV_PATH)
-
-API_KEY = os.getenv("OPENWEATHER_API_KEY")
-
-if not API_KEY:
-    raise RuntimeError(
-        "OPENWEATHER_API_KEY not found in .env"
-    )
-
-
-# =========================================================
-# 3. OPENWEATHER CONFIGURATION
-# =========================================================
-
-BASE_URL = "https://api.openweathermap.org/data/2.5/"
-
-
-# =========================================================
-# 4. MODEL FILE PATHS
-# =========================================================
-
-RAIN_MODEL_PATH = os.path.join(
-    MODEL_DIR,
-    "rain_model.pkl"
-)
-
-TEMP_MODEL_PATH = os.path.join(
-    MODEL_DIR,
-    "temp_model.pkl"
-)
-
-HUMIDITY_MODEL_PATH = os.path.join(
-    MODEL_DIR,
-    "humidity_model.pkl"
-)
-
-ENCODERS_PATH = os.path.join(
-    MODEL_DIR,
-    "encoders.pkl"
-)
-
-
-# =========================================================
-# 5. CHECK MODEL FILES
-# =========================================================
-
-required_model_files = [
-    RAIN_MODEL_PATH,
-    TEMP_MODEL_PATH,
-    HUMIDITY_MODEL_PATH,
-    ENCODERS_PATH
-]
-
-for model_file in required_model_files:
-
-    if not os.path.exists(model_file):
-
-        raise RuntimeError(
-            f"Model file not found: {model_file}\n"
-            f"Please run train_model.py first."
-        )
-
-
-# =========================================================
-# 6. LOAD TRAINED MODELS
-# =========================================================
-#
-# IMPORTANT:
-# Models are loaded ONLY ONCE when FastAPI starts.
-#
-# They are NOT trained again for every API request.
-# =========================================================
-
-print("\n===================================")
-print("Loading trained ML models...")
-print("===================================")
-
-
-rain_model = joblib.load(
-    RAIN_MODEL_PATH
-)
-
-temp_model = joblib.load(
-    TEMP_MODEL_PATH
-)
-
-humidity_model = joblib.load(
-    HUMIDITY_MODEL_PATH
-)
-
-encoders = joblib.load(
-    ENCODERS_PATH
-)
-
-
-# Load encoders
-
-wind_encoder = encoders["wind_encoder"]
-
-rain_encoder = encoders["rain_encoder"]
-
-features = encoders["features"]
-
-
-print("Rain model loaded successfully")
-print("Temperature model loaded successfully")
-print("Humidity model loaded successfully")
-print("Encoders loaded successfully")
-
-print("\nModels are ready.")
-print("===================================\n")
+# Open-Meteo is used for coordinate-based current conditions and forecasts.
+# No OpenWeather API key is required.
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 
 
 # =========================================================
@@ -146,10 +38,10 @@ print("===================================\n")
 app = FastAPI(
     title="Weather AI API",
     description=(
-        "Weather Application using OpenWeather API "
-        "and Pre-trained Machine Learning Models"
+        "Live, elevation-aware weather conditions and forecasts "
+        "powered by Open-Meteo"
     ),
-    version="1.0.0"
+    version="2.0.0"
 )
 
 
@@ -169,266 +61,225 @@ app.add_middleware(
     allow_headers=["*"],
 )
 # =========================================================
-# 9. FETCH CURRENT WEATHER DATA
+# 9. LOCATION LOOKUP AND WEATHER CODE HELPERS
 # =========================================================
 
-def get_current_data(city):
-
-    if not API_KEY:
-
-        raise HTTPException(
-            status_code=500,
-            detail="Weather service is not configured properly. Please try again later."
-        )
-
-    url = f"{BASE_URL}weather"
-
-    params = {
-        "q": city,
-        "appid": API_KEY,
-        "units": "metric"
+# Kedarnath is a high-altitude settlement. Pin its known coordinates so a
+# generic place-name lookup cannot resolve to a lower nearby weather station.
+KNOWN_LOCATIONS = {
+    "kedarnath": {
+        "name": "Kedarnath",
+        "country": "IN",
+        "latitude": 30.7346,
+        "longitude": 79.0669,
+        "elevation": 3583
     }
+}
+
+
+def get_location(city):
+    key = city.strip().lower()
+    if key in KNOWN_LOCATIONS:
+        return KNOWN_LOCATIONS[key]
 
     try:
-
         response = requests.get(
-            url,
-            params=params,
-            timeout=10
+            GEOCODING_URL,
+            params={"name": city, "count": 5, "language": "en", "format": "json"},
+            timeout=12
         )
-
-        # Try to read JSON response
-        try:
-            data = response.json()
-        except ValueError:
-            data = {}
-
-    # -----------------------------------------------------
-    # INTERNET / CONNECTION ERROR
-    # -----------------------------------------------------
-
-    except requests.exceptions.ConnectionError:
-
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "No Internet Connection. "
-                "Please check your internet connection and try again."
-            )
-        )
-
-    # -----------------------------------------------------
-    # REQUEST TIMEOUT
-    # -----------------------------------------------------
-
+        response.raise_for_status()
+        results = response.json().get("results", [])
     except requests.exceptions.Timeout:
-
-        raise HTTPException(
-            status_code=504,
-            detail=(
-                "Weather service is taking too long to respond. "
-                "Please try again later."
-            )
-        )
-
-    # -----------------------------------------------------
-    # OTHER REQUEST ERROR
-    # -----------------------------------------------------
-
+        raise HTTPException(status_code=504, detail="Location lookup timed out. Please try again.")
     except requests.exceptions.RequestException:
+        raise HTTPException(status_code=503, detail="Unable to connect to the location service.")
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Location service returned invalid data.")
 
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Unable to connect to the weather service. "
-                "Please try again later."
-            )
-        )
+    if not results:
+        raise HTTPException(status_code=404, detail=f"Location '{city}' was not found.")
 
-    # =====================================================
-    # OPENWEATHER RESPONSE STATUS
-    # =====================================================
-
-    if response.status_code != 200:
-
-        # -------------------------------------------------
-        # INVALID API KEY
-        # -------------------------------------------------
-
-        if response.status_code == 401:
-
-            raise HTTPException(
-                status_code=502,
-                detail=(
-                    "Weather service authentication failed. "
-                    "Please try again later."
-                )
-            )
-
-        # -------------------------------------------------
-        # CITY NOT FOUND
-        # -------------------------------------------------
-
-        if response.status_code == 404:
-
-            raise HTTPException(
-                status_code=404,
-                detail=(
-                    f"City '{city}' was not found. "
-                    "Please check the city name and try again."
-                )
-            )
-
-        # -------------------------------------------------
-        # TOO MANY REQUESTS
-        # -------------------------------------------------
-
-        if response.status_code == 429:
-
-            raise HTTPException(
-                status_code=429,
-                detail=(
-                    "Weather service request limit reached. "
-                    "Please try again later."
-                )
-            )
-
-        # -------------------------------------------------
-        # OTHER API ERROR
-        # -------------------------------------------------
-
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Weather service is currently unavailable. "
-                "Please try again later."
-            )
-        )
-
-    # =====================================================
-    # WEATHER DATA
-    # =====================================================
-
-    wind_data = data.get(
-        "wind",
-        {}
+    # Prefer an exact name match; otherwise use the best geocoding result.
+    match = next(
+        (item for item in results if item.get("name", "").lower() == key),
+        results[0]
     )
-
     return {
-
-        "city":
-            data["name"],
-
-        "country":
-            data["sys"]["country"],
-
-        "current_temp":
-            round(
-                data["main"]["temp"]
-            ),
-
-        "feel_like":
-            round(
-                data["main"]["feels_like"]
-            ),
-
-        "temp_min":
-            round(
-                data["main"]["temp_min"]
-            ),
-
-        "temp_max":
-            round(
-                data["main"]["temp_max"]
-            ),
-
-        "humidity":
-            round(
-                data["main"]["humidity"]
-            ),
-
-        "description":
-            data["weather"][0]["description"],
-
-        "wind_gust_dir":
-            wind_data.get(
-                "deg",
-                0
-            ),
-
-        "pressure":
-            data["main"]["pressure"],
-
-        "Wind_Gust_Speed":
-            wind_data.get(
-                "speed",
-                0
-            )
+        "name": match.get("name", city),
+        "country": match.get("country_code", ""),
+        "latitude": match["latitude"],
+        "longitude": match["longitude"],
+        "elevation": match.get("elevation")
     }
 
-# =========================================================
-# 10. FUTURE PREDICTION
-# =========================================================
 
-def predict_future(
-    model,
-    current_value
-):
+def weather_description(code):
+    """Convert WMO weather interpretation codes to readable conditions."""
+    descriptions = {
+        0: "Clear sky",
+        1: "Mainly clear",
+        2: "Partly cloudy",
+        3: "Overcast",
+        45: "Fog",
+        48: "Depositing rime fog",
+        51: "Light drizzle",
+        53: "Moderate drizzle",
+        55: "Dense drizzle",
+        56: "Light freezing drizzle",
+        57: "Dense freezing drizzle",
+        61: "Slight rain",
+        63: "Moderate rain",
+        65: "Heavy rain",
+        66: "Light freezing rain",
+        67: "Heavy freezing rain",
+        71: "Slight snow fall",
+        73: "Moderate snow fall",
+        75: "Heavy snow fall",
+        77: "Snow grains",
+        80: "Slight rain showers",
+        81: "Moderate rain showers",
+        82: "Violent rain showers",
+        85: "Slight snow showers",
+        86: "Heavy snow showers",
+        95: "Thunderstorm",
+        96: "Thunderstorm with slight hail",
+        99: "Thunderstorm with heavy hail"
+    }
+    try:
+        return descriptions.get(int(code), "Weather conditions unavailable")
+    except (TypeError, ValueError):
+        return "Weather conditions unavailable"
 
-    predictions = [
-        current_value
-    ]
 
-    for _ in range(5):
+def get_weather_data(city):
+    """Fetch current, hourly and daily weather for the resolved coordinates."""
+    location = get_location(city)
 
-        next_value = model.predict(
+    params = {
+        "latitude": location["latitude"],
+        "longitude": location["longitude"],
+        "current": (
+            "temperature_2m,relative_humidity_2m,apparent_temperature,"
+            "is_day,precipitation,rain,showers,snowfall,weather_code,"
+            "surface_pressure,wind_speed_10m,wind_direction_10m"
+        ),
+        "hourly": (
+            "temperature_2m,relative_humidity_2m,precipitation_probability,"
+            "weather_code,snowfall"
+        ),
+        "daily": "temperature_2m_max,temperature_2m_min",
+        "forecast_days": 2,
+        "timezone": "auto",
+        "wind_speed_unit": "ms"
+    }
+    if location.get("elevation") is not None:
+        params["elevation"] = location["elevation"]
 
-            [
-                [predictions[-1]]
-            ]
+    try:
+        response = requests.get(FORECAST_URL, params=params, timeout=15)
+        response.raise_for_status()
+        payload = response.json()
+    except requests.exceptions.Timeout:
+        raise HTTPException(status_code=504, detail="Weather service timed out. Please try again.")
+    except requests.exceptions.RequestException:
+        raise HTTPException(status_code=503, detail="Unable to connect to the weather service.")
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Weather service returned invalid data.")
 
-        )
+    current = payload.get("current", {})
+    hourly = payload.get("hourly", {})
+    daily = payload.get("daily", {})
+    if not current or not hourly or not daily:
+        raise HTTPException(status_code=502, detail="Weather service returned incomplete data.")
 
-        predictions.append(
-            next_value[0]
-        )
+    times = hourly.get("time", [])
+    hourly_temps = hourly.get("temperature_2m", [])
+    hourly_humidity = hourly.get("relative_humidity_2m", [])
+    hourly_rain = hourly.get("precipitation_probability", [])
+    hourly_codes = hourly.get("weather_code", [])
+    hourly_snow = hourly.get("snowfall", [])
 
-    return predictions[1:]
+    # Pick the next five forecast hours, starting from the current hour.
+    current_time = current.get("time", "")
+    start_index = next(
+        (i for i, value in enumerate(times) if value >= current_time),
+        0
+    )
+    future_temperature = []
+    future_humidity = []
+    for i in range(start_index, min(start_index + 5, len(times))):
+        code = hourly_codes[i] if i < len(hourly_codes) else None
+        temp = hourly_temps[i] if i < len(hourly_temps) else None
+        humidity = hourly_humidity[i] if i < len(hourly_humidity) else None
+        if temp is None:
+            continue
+        future_temperature.append({
+            "time": times[i][-5:],
+            "temperature": round(float(temp), 1),
+            "description": weather_description(code)
+        })
+        if humidity is not None:
+            future_humidity.append({
+                "time": times[i][-5:],
+                "humidity": round(float(humidity), 1)
+            })
+
+    rain_probability = (
+        round(float(hourly_rain[start_index]), 1)
+        if start_index < len(hourly_rain) and hourly_rain[start_index] is not None
+        else 0
+    )
+    snowfall = (
+        float(hourly_snow[start_index])
+        if start_index < len(hourly_snow) and hourly_snow[start_index] is not None
+        else 0
+    )
+    current_code = current.get("weather_code", 3)
+    current_description = weather_description(current_code)
+    wind_degrees = int(current.get("wind_direction_10m") or 0) % 360
+
+    daily_min = daily.get("temperature_2m_min", [None])[0]
+    daily_max = daily.get("temperature_2m_max", [None])[0]
+    current_temp = current.get("temperature_2m")
+    feels_like = current.get("apparent_temperature")
+
+    if current_temp is None:
+        raise HTTPException(status_code=502, detail="Current temperature is unavailable.")
+
+    return {
+        "city": location["name"],
+        "country": location["country"],
+        "temperature": round(float(current_temp)),
+        "feels_like": round(float(feels_like if feels_like is not None else current_temp)),
+        "min_temperature": round(float(daily_min)) if daily_min is not None else round(float(current_temp)),
+        "max_temperature": round(float(daily_max)) if daily_max is not None else round(float(current_temp)),
+        "humidity": round(float(current.get("relative_humidity_2m") or 0)),
+        "pressure": round(float(current.get("surface_pressure") or 0)),
+        "wind_speed": round(float(current.get("wind_speed_10m") or 0), 1),
+        "wind_direction": get_compass_direction(wind_degrees),
+        "wind_degree": wind_degrees,
+        "description": current_description,
+        "rain_prediction": "Yes" if rain_probability >= 50 or snowfall > 0 else "No",
+        "rain_probability": rain_probability,
+        "future_temperature": future_temperature,
+        "future_humidity": future_humidity,
+        "updated_at": current.get("time"),
+        "data_source": "Open-Meteo live model data",
+        "elevation_m": location.get("elevation")
+    }
 
 
 # =========================================================
 # 11. WIND DIRECTION
 # =========================================================
 
-def get_compass_direction(
-    degrees
-):
-
+def get_compass_direction(degrees):
     directions = [
-
-        "N",
-        "NNE",
-        "NE",
-        "ENE",
-        "E",
-        "ESE",
-        "SE",
-        "SSE",
-        "S",
-        "SSW",
-        "SW",
-        "WSW",
-        "W",
-        "WNW",
-        "NW",
-        "NNW"
-
+        "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+        "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"
     ]
-
-    index = int(
-        (degrees + 11.25) / 22.5
-    ) % 16
-
+    index = int((degrees + 11.25) / 22.5) % 16
     return directions[index]
 
 
@@ -437,105 +288,7 @@ def get_compass_direction(
 # =========================================================
 
 def analyze_weather(city):
-    """Return live current conditions and forecast data from OpenWeather."""
-
-    current_data = get_current_data(city)
-
-    # OpenWeather's 5-day forecast provides real forecast slots (usually 3-hourly).
-    # Do not use the old ML extrapolation here: those models were trained on
-    # Australian historical observations and cannot provide a reliable local
-    # forecast for an arbitrary Indian city.
-    try:
-        response = requests.get(
-            f"{BASE_URL}forecast",
-            params={"q": city, "appid": API_KEY, "units": "metric"},
-            timeout=10
-        )
-        forecast_data = response.json()
-    except requests.exceptions.Timeout:
-        raise HTTPException(status_code=504, detail="Forecast service timed out. Please try again.")
-    except requests.exceptions.RequestException:
-        raise HTTPException(status_code=503, detail="Unable to connect to the forecast service.")
-    except ValueError:
-        raise HTTPException(status_code=503, detail="Forecast service returned invalid data.")
-
-    if response.status_code != 200:
-        if response.status_code == 401:
-            raise HTTPException(status_code=502, detail="Weather service authentication failed.")
-        if response.status_code == 404:
-            raise HTTPException(status_code=404, detail=f"Forecast for '{city}' was not found.")
-        if response.status_code == 429:
-            raise HTTPException(status_code=429, detail="Weather service request limit reached.")
-        raise HTTPException(status_code=503, detail="Forecast service is currently unavailable.")
-
-    forecast_slots = forecast_data.get("list", [])
-    if not forecast_slots:
-        raise HTTPException(status_code=502, detail="No forecast data was returned for this city.")
-
-    timezone = pytz.timezone("Asia/Kolkata")
-    now = datetime.now(timezone)
-    today_slots = [
-        slot for slot in forecast_slots
-        if datetime.fromtimestamp(slot["dt"], timezone).date() == now.date()
-    ]
-
-    # Current-day min/max come from today's forecast slots, not the current
-    # conditions endpoint's city-wide temp_min/temp_max (which often look equal).
-    today_temps = [
-        float(slot["main"]["temp"])
-        for slot in today_slots
-        if slot.get("main") and slot["main"].get("temp") is not None
-    ]
-    min_temperature = round(min(today_temps)) if today_temps else current_data["temp_min"]
-    max_temperature = round(max(today_temps)) if today_temps else current_data["temp_max"]
-
-    next_slots = forecast_slots[:5]
-    future_temperature = []
-    future_humidity = []
-    for slot in next_slots:
-        local_time = datetime.fromtimestamp(slot["dt"], timezone)
-        temp = float(slot["main"]["temp"])
-        humidity = float(slot["main"]["humidity"])
-        description = slot.get("weather", [{}])[0].get("description", "")
-        future_temperature.append({
-            "time": local_time.strftime("%H:%M"),
-            "temperature": round(temp, 1),
-            "description": description
-        })
-        future_humidity.append({
-            "time": local_time.strftime("%H:%M"),
-            "humidity": round(humidity, 1)
-        })
-
-    # POP is the forecast provider's probability of precipitation (0..1).
-    # Use the nearest upcoming forecast interval rather than the old ML
-    # classifier's probability, which was not calibrated for this location.
-    rain_probability = round(float(next_slots[0].get("pop", 0)) * 100, 1)
-    rain_prediction = "Yes" if rain_probability >= 50 else "No"
-
-    wind_deg = int(current_data["wind_gust_dir"] or 0) % 360
-    compass_direction = get_compass_direction(wind_deg)
-
-    return {
-        "city": current_data["city"],
-        "country": current_data["country"],
-        "temperature": current_data["current_temp"],
-        "feels_like": current_data["feel_like"],
-        "min_temperature": min_temperature,
-        "max_temperature": max_temperature,
-        "humidity": current_data["humidity"],
-        "pressure": current_data["pressure"],
-        "wind_speed": current_data["Wind_Gust_Speed"],
-        "wind_direction": compass_direction,
-        "wind_degree": wind_deg,
-        "description": current_data["description"],
-        "rain_prediction": rain_prediction,
-        "rain_probability": rain_probability,
-        "future_temperature": future_temperature,
-        "future_humidity": future_humidity,
-        "updated_at": now.isoformat(),
-        "data_source": "OpenWeather live conditions and forecast"
-    }
+    return get_weather_data(city)
 
 
 # =========================================================
@@ -548,19 +301,19 @@ def home():
     return {
 
         "message":
-            "Weather AI API is running",
+            "Live Weather API is running",
 
         "version":
-            "1.0.0",
+            "2.0.0",
 
         "status":
             "success",
 
-        "models":
-            "Pre-trained models loaded",
+        "provider":
+            "Open-Meteo",
 
-        "training":
-            "Disabled during API requests"
+        "status":
+            "Live weather service ready"
     }
 
 
