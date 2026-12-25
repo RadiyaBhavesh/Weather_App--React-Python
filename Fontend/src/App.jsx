@@ -127,6 +127,7 @@ export default function App() {
                 <div>
                   <h2>{weather.city}{weather.country ? `, ${weather.country}` : ""}</h2>
                   <p className="condition">{weather.description}</p>
+                  <p className="condition">Live weather • {weather.data_source || "Weather API"}</p>
                 </div>
                 <div className="current-icon">{iconFor(weather.description)}</div>
               </div>
@@ -201,7 +202,7 @@ export default function App() {
                 {(weather.future_temperature || []).map((item, i) => (
                   <article className="forecast-item" key={i}>
                     <span className="forecast-time">{item.time}</span>
-                    <span className="forecast-icon">{iconFor(weather.description)}</span>
+                    <span className="forecast-icon">{iconFor(item.description || weather.description)}</span>
                     <strong>{Math.round(item.temperature)}°C</strong>
                     {weather.future_humidity?.[i] && (
                       <small>💧 {weather.future_humidity[i].humidity}%</small>
