@@ -751,3 +751,76 @@ body {
     gap: 9px;
   }
 }
+
+
+/* 15. Side-by-side independent weather source comparison */
+.source-comparison {
+  border-color: rgba(88, 169, 255, .28);
+}
+.source-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.source-item {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid rgba(112, 163, 214, .2);
+  border-radius: 12px;
+  background: rgba(10, 24, 40, .72);
+}
+.source-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #eaf3ff;
+}
+.source-status {
+  font-size: 11px;
+  padding: 5px 8px;
+  border-radius: 20px;
+  white-space: nowrap;
+}
+.source-status.available {
+  color: #a7e7c0;
+  background: rgba(37, 145, 88, .18);
+}
+.source-status.unavailable {
+  color: #ffd09a;
+  background: rgba(185, 111, 32, .18);
+}
+.source-temperature {
+  margin-top: 13px;
+  color: #78bdff;
+  font-size: 34px;
+  font-weight: 700;
+}
+.source-item p {
+  color: #bdcde0;
+  margin: 7px 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.source-item small {
+  display: block;
+  margin-top: 7px;
+  color: #94abc4;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.source-note,
+.source-reason {
+  color: #9fb4cd;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.source-note {
+  margin: 14px 0 0;
+}
+@media (max-width: 600px) {
+  .source-grid {
+    grid-template-columns: 1fr;
+  }
+}
